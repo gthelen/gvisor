@@ -394,11 +394,8 @@ func TestDotDotBeneathRaceWithRename(t *testing.T) {
 }
 
 func TestDentryFlags(t *testing.T) {
-	ctx := contexttest.Context(t)
-	vfsObj := &VirtualFilesystem{}
-	if err := vfsObj.Init(ctx); err != nil {
-		t.Fatalf("VFS init: %v", err)
-	}
+	ctx := context.Background()
+	var vfsObj VirtualFilesystem
 
 	d := newDentryTestDentry().dentry()
 	if d.IsDead() || d.IsEvictable() {
