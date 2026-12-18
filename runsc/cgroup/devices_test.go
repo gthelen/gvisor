@@ -15,6 +15,9 @@
 package cgroup
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -60,6 +63,46 @@ func TestDeviceFilter(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("deviceFilter() diff (-want +got):\n%s", diff)
+	}
+}
+
+// useTestCgroupRoot points the package at an empty cgroup root for the test.
+func useTestCgroupRoot(t *testing.T) string {
+	t.Helper()
+	oldRoot := cgroupRoot()
+	root := t.TempDir()
+	cgroupRootInternal.path = root
+	t.Cleanup(func() { cgroupRootInternal.path = oldRoot })
+	return root
+}
+
+func TestAllowDevicesV1ControllerNotMounted(t *testing.T) {
+	root := useTestCgroupRoot(t)
+	// Mount only the memory controller, as on a host that hides the devices
+	// hierarchy.
+	if err := os.MkdirAll(filepath.Join(root, "memory", "test-cgroup"), 0755); err != nil {
+		t.Fatalf("os.MkdirAll(): %v", err)
+	}
+	c := &cgroupV1{Name: "test-cgroup", Own: make(map[string]bool)}
+	rules := []DeviceRule{{Type: "c", Major: 1, Minor: 3, Access: "rw"}}
+	if err := c.AllowDevices(rules); !errors.Is(err, ErrDevicesNotMounted) {
+		t.Errorf("AllowDevices() without a devices controller got err = %v, want ErrDevicesNotMounted", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "devices")); !os.IsNotExist(err) {
+		t.Errorf("os.Stat(devices) got err = %v, want ErrNotExist", err)
+	}
+}
+
+func TestAllowDevicesV1CgroupMissing(t *testing.T) {
+	root := useTestCgroupRoot(t)
+	// The controller is mounted, but the sandbox has no cgroup in it.
+	if err := os.Mkdir(filepath.Join(root, "devices"), 0755); err != nil {
+		t.Fatalf("os.Mkdir(): %v", err)
+	}
+	c := &cgroupV1{Name: "test-cgroup", Own: make(map[string]bool)}
+	rules := []DeviceRule{{Type: "c", Major: 1, Minor: 3, Access: "rw"}}
+	if err := c.AllowDevices(rules); !errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrDevicesNotMounted) {
+		t.Errorf("AllowDevices() without a devices cgroup got err = %v, want ErrNotExist and not ErrDevicesNotMounted", err)
 	}
 }
 

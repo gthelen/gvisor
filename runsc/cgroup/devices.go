@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,12 +56,26 @@ func (r DeviceRule) String() string {
 	return fmt.Sprintf("%s %s:%s %s", r.Type, num(r.Major), num(r.Minor), r.Access)
 }
 
+// ErrDevicesNotMounted is returned by AllowDevices when the cgroup v1 devices
+// controller is not mounted under the cgroup root, so there is no cgroup
+// through which the sandbox could be confined.
+var ErrDevicesNotMounted = errors.New("devices cgroup controller is not mounted")
+
 // AllowDevices implements Cgroup.AllowDevices.
 func (c *cgroupV1) AllowDevices(rules []DeviceRule) error {
 	path := c.MakePath("devices")
 	dir, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("devices cgroup controller is not mounted, so the sandbox cannot be confined: %w", err)
+		// Tell an unmounted controller, which the caller may tolerate, from a
+		// cgroup that is missing in a mounted one. A host may run runsc where
+		// the controller's hierarchy is not mounted (e.g. a container or job
+		// environment that exposes only a subset of the host's cgroup
+		// hierarchies under /dev/cgroup).
+		ctrlrPath := filepath.Join(cgroupRoot(), "devices")
+		if _, statErr := os.Stat(ctrlrPath); errors.Is(statErr, os.ErrNotExist) {
+			return fmt.Errorf("%w at %q, so the sandbox cannot be confined", ErrDevicesNotMounted, ctrlrPath)
+		}
+		return fmt.Errorf("devices cgroup does not exist, so the sandbox cannot be confined: %w", err)
 	}
 	if err != nil {
 		return err
