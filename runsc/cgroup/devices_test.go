@@ -18,6 +18,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -76,8 +77,24 @@ func useTestCgroupRoot(t *testing.T) string {
 	return root
 }
 
+// useTestMountinfo overrides devicesControllerMounted to parse content.
+func useTestMountinfo(t *testing.T, content string) {
+	t.Helper()
+	old := devicesControllerMounted
+	devicesControllerMounted = func() (bool, error) {
+		return hasDevicesControllerMount(strings.NewReader(content))
+	}
+	t.Cleanup(func() { devicesControllerMounted = old })
+}
+
 func TestAllowDevicesV1ControllerNotMounted(t *testing.T) {
 	root := useTestCgroupRoot(t)
+	useTestMountinfo(t, strings.Join([]string{
+		"34424 34423 0:42 / " + root + "/cpu rw master:1 - cgroup cgroup rw,cpu,cpuacct",
+		"34428 34423 0:39 / " + root + "/memory rw master:2 - cgroup cgroup rw,memory,hugetlb",
+		"34430 34423 0:45 / " + root + "/named rw master:3 - cgroup cgroup rw,name=devices",
+		"34461 34459 0:23 / /sys/fs/cgroup rw,nosuid,nodev,noexec master:4 - cgroup2 cgroup2 rw,nsdelegate",
+	}, "\n"))
 	// Mount only the memory controller, as on a host that hides the devices
 	// hierarchy.
 	if err := os.MkdirAll(filepath.Join(root, "memory", "test-cgroup"), 0755); err != nil {
@@ -90,6 +107,34 @@ func TestAllowDevicesV1ControllerNotMounted(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "devices")); !os.IsNotExist(err) {
 		t.Errorf("os.Stat(devices) got err = %v, want ErrNotExist", err)
+	}
+}
+
+func TestAllowDevicesV1ControllerComounted(t *testing.T) {
+	root := useTestCgroupRoot(t)
+	useTestMountinfo(t, "34428 34423 0:39 / "+root+"/memory rw master:2 - cgroup cgroup rw,memory,devices\n")
+	if err := os.MkdirAll(filepath.Join(root, "memory", "test-cgroup"), 0755); err != nil {
+		t.Fatalf("os.MkdirAll(): %v", err)
+	}
+	c := &cgroupV1{Name: "test-cgroup", Own: make(map[string]bool)}
+	rules := []DeviceRule{{Type: "c", Major: 1, Minor: 3, Access: "rw"}}
+	if err := c.AllowDevices(rules); !errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrDevicesNotMounted) {
+		t.Errorf("AllowDevices() with co-mounted devices controller got err = %v, want ErrNotExist and not ErrDevicesNotMounted", err)
+	}
+}
+
+func TestAllowDevicesV1MountinfoError(t *testing.T) {
+	useTestCgroupRoot(t)
+	old := devicesControllerMounted
+	wantErr := errors.New("mountinfo unreadable")
+	devicesControllerMounted = func() (bool, error) {
+		return false, wantErr
+	}
+	t.Cleanup(func() { devicesControllerMounted = old })
+	c := &cgroupV1{Name: "test-cgroup", Own: make(map[string]bool)}
+	rules := []DeviceRule{{Type: "c", Major: 1, Minor: 3, Access: "rw"}}
+	if err := c.AllowDevices(rules); !errors.Is(err, wantErr) || errors.Is(err, ErrDevicesNotMounted) {
+		t.Errorf("AllowDevices() with mountinfo error got err = %v, want %v and not ErrDevicesNotMounted", err, wantErr)
 	}
 }
 

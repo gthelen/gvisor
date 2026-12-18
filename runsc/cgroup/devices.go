@@ -15,9 +15,11 @@
 package cgroup
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -57,23 +59,59 @@ func (r DeviceRule) String() string {
 }
 
 // ErrDevicesNotMounted is returned by AllowDevices when the cgroup v1 devices
-// controller is not mounted under the cgroup root, so there is no cgroup
-// through which the sandbox could be confined.
+// controller is not mounted in the current mount namespace, so there is no
+// cgroup through which the sandbox could be confined.
 var ErrDevicesNotMounted = errors.New("devices cgroup controller is not mounted")
+
+// devicesControllerMounted reports whether any cgroup v1 mount in
+// /proc/self/mountinfo attaches the devices controller.
+var devicesControllerMounted = func() (bool, error) {
+	f, err := os.Open(filepath.Join(procRoot, "self/mountinfo"))
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	return hasDevicesControllerMount(f)
+}
+
+func hasDevicesControllerMount(r io.Reader) (bool, error) {
+	scanner := bufio.NewScanner(r)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) < 9 {
+			continue
+		}
+		if fields[len(fields)-3] != cgroupv1FsName {
+			continue
+		}
+		if slices.Contains(strings.Split(fields[len(fields)-1], ","), "devices") {
+			return true, nil
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return false, err
+	}
+	return false, nil
+}
 
 // AllowDevices implements Cgroup.AllowDevices.
 func (c *cgroupV1) AllowDevices(rules []DeviceRule) error {
 	path := c.MakePath("devices")
 	dir, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		// Tell an unmounted controller, which the caller may tolerate, from a
-		// cgroup that is missing in a mounted one. A host may run runsc where
-		// the controller's hierarchy is not mounted (e.g. a container or job
-		// environment that exposes only a subset of the host's cgroup
-		// hierarchies under /dev/cgroup).
+		// Tell an unmounted controller from a cgroup that is missing in a
+		// mounted one or a controller co-mounted at another path without a
+		// <cgroup root>/devices entry.
 		ctrlrPath := filepath.Join(cgroupRoot(), "devices")
 		if _, statErr := os.Stat(ctrlrPath); errors.Is(statErr, os.ErrNotExist) {
-			return fmt.Errorf("%w at %q, so the sandbox cannot be confined", ErrDevicesNotMounted, ctrlrPath)
+			mounted, mountErr := devicesControllerMounted()
+			if mountErr != nil {
+				return fmt.Errorf("checking whether devices cgroup controller is mounted: %w", mountErr)
+			}
+			if !mounted {
+				return fmt.Errorf("%w at %q, so the sandbox cannot be confined", ErrDevicesNotMounted, ctrlrPath)
+			}
+			return fmt.Errorf("devices cgroup controller is mounted but not at %q, so the sandbox cannot be confined: %w", ctrlrPath, err)
 		}
 		return fmt.Errorf("devices cgroup does not exist, so the sandbox cannot be confined: %w", err)
 	}
