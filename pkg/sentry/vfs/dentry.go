@@ -64,8 +64,11 @@ type Dentry struct {
 	// mu synchronizes deletion/invalidation and mounting over this Dentry.
 	mu sync.Mutex `state:"nosave"`
 
-	// flags holds dentryDead and dentryEvictable bits. Mutations require mu;
-	// atomic loads are safe without mu.
+	// flags holds dentryDead and dentryEvictable bits. Mutations require mu
+	// and atomic stores; atomic loads are safe without mu.
+	//
+	// +checkatomic
+	// +checklocks:mu
 	flags atomicbitops.Uint32
 
 	// mounts is the number of Mounts for which this Dentry is Mount.point.
